@@ -1,0 +1,20 @@
+{
+  "lastDaily": 1785755865643,
+  "lastWeekly": 1785755865643,
+  "pendingGive": {
+    "amount": 1000,
+    "groupJid": "120363327396755953@g.us",
+    "date": "2026-7-3"
+  },
+  "lastGiveRequestDate": "2026-7-3",
+  "nextDaily": 1785848052920.8367,
+  "nextWeekly": 1786371906551.6714,
+  "profileRequest": {
+    "userJid": "197925397364821@lid",
+    "timestamp": 1785760760444,
+    "pending": false
+  },
+  "cardMode": "manual",
+  "pausedUntil": 0,
+  "targetGroupId": "120363327396755953@g.us"
+}

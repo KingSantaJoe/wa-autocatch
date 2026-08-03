@@ -8,44 +8,111 @@ import qrcode from 'qrcode-terminal';
 import sharp from 'sharp';
 import fs from 'fs';
 
-let pokemonHashes = {};
-if (fs.existsSync('./pokemon_hashes.json')) {
-    pokemonHashes = JSON.parse(fs.readFileSync('./pokemon_hashes.json'));
+// ============================================================
+//  CONFIGURATION
+// ============================================================
+
+const MAIN_PHONE = '2349162089285'; 
+const TARGET_USER = `${MAIN_PHONE}@s.whatsapp.net`;  
+
+const DEFAULT_GIVE_AMOUNT = 1000;
+const VIP_ANIME = [
+    "naruto", "one piece", "bleach", "jujutsu kaisen", 
+    "demon slayer", "haikyuu!!", "nisekoi", "blue lock", "attack on titan"
+];
+
+// ============================================================
+//  STATE MANAGEMENT
+// ============================================================
+
+let state = {};
+const stateFile = './state.json';
+if (fs.existsSync(stateFile)) {
+    try { state = JSON.parse(fs.readFileSync(stateFile)); } catch (e) { state = {}; }
+}
+if (!state.cardMode) state.cardMode = 'manual';
+if (!state.pausedUntil) state.pausedUntil = 0;
+
+function saveState() {
+    fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
 }
 
+// ============================================================
+//  POKEMON HASH DB
+// ============================================================
+
+let pokemonHashes = {};
+if (fs.existsSync('./pokemon_hashes.json')) {
+    try { pokemonHashes = JSON.parse(fs.readFileSync('./pokemon_hashes.json')); } catch (e) { pokemonHashes = {}; }
+}
 function saveHashes() {
     fs.writeFileSync('./pokemon_hashes.json', JSON.stringify(pokemonHashes, null, 2));
 }
 
-// Ultra-fast dHash with sharp (~2ms execution)
+// ============================================================
+//  D-HASH ENGINE
+// ============================================================
+
 async function getDHash(imageBuffer) {
     try {
-        const { data } = await sharp(imageBuffer)
-            .resize(9, 8, { fit: 'fill' })
-            .grayscale()
-            .raw()
-            .toBuffer({ resolveWithObject: true });
-
+        const { data } = await sharp(imageBuffer).resize(9, 8, { fit: 'fill' }).grayscale().raw().toBuffer({ resolveWithObject: true });
         let hash = "";
         for (let row = 0; row < 8; row++) {
             for (let col = 0; col < 8; col++) {
-                const left = data[row * 9 + col];
-                const right = data[row * 9 + col + 1];
-                hash += left > right ? "1" : "0";
+                hash += data[row * 9 + col] > data[row * 9 + col + 1] ? "1" : "0";
             }
         }
         return BigInt("0b" + hash).toString(16).padStart(16, '0');
-    } catch (e) {
-        console.error("Hash Error:", e);
-        return null;
+    } catch (e) { 
+        return null; 
     }
 }
 
-async function startBot() {
-    const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
+// ============================================================
+//  HELPERS & MEMORY
+// ============================================================
+
+let targetGroupId = state.targetGroupId || null;
+
+async function sendCommand(sock, cmd, remoteJid) {
+    if (!remoteJid) return;
+    try { await sock.sendMessage(remoteJid, { text: cmd }); console.log(`📤 Sent to Group: ${cmd}`); } catch (err) {}
+}
+
+async function sendDM(sock, jid, message) {
+    try { await sock.sendMessage(jid, { text: message }); console.log(`📨 DM Sent: ${message}`); } catch (err) {}
+}
+
+// ============================================================
+//  SCHEDULER
+// ============================================================
+
+async function runScheduler(sock, remoteJid) {
+    if (!remoteJid || (state.pausedUntil && Date.now() < state.pausedUntil)) return;
+
+    const now = Date.now();
+    if (!state.nextDaily) { state.nextDaily = now + 22 * 3600000 + Math.random() * 4 * 3600000; saveState(); }
+    if (now >= state.nextDaily) {
+        await sendCommand(sock, '#daily', remoteJid);
+        state.nextDaily = now + (22 + Math.random() * 4) * 3600000; saveState();
+    }
+
+    if (!state.nextWeekly) { state.nextWeekly = now + (6.5 + Math.random()) * 86400000; saveState(); }
+    if (now >= state.nextWeekly) {
+        await sendCommand(sock, '#weekly', remoteJid);
+        state.nextWeekly = now + (6.5 + Math.random()) * 86400000; saveState();
+    }
+}
+
+// ============================================================
+//  MAIN BOT (KORRA)
+// ============================================================
+
+export async function startBot() {
+    const { state: authState, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
 
     const sock = makeWASocket({
-        auth: state,
+        auth: authState,
         printQRInTerminal: true,
         browser: ["WindowsSniper", "Chrome", "11.0.0"]
     });
@@ -55,12 +122,13 @@ async function startBot() {
     sock.ev.on('connection.update', (update) => {
         const { connection, lastDisconnect, qr } = update;
         if (qr) qrcode.generate(qr, { small: true });
-        
+
         if (connection === 'close') {
-            const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-            if (shouldReconnect) startBot();
+            const statusCode = lastDisconnect?.error?.output?.statusCode;
+            if (statusCode !== DisconnectReason.loggedOut && statusCode !== 428) setTimeout(startBot, 5000);
         } else if (connection === 'open') {
-            console.log('⚡ Pro Sniper Active on Windows 11! Waiting for spawns...');
+            console.log('⚡ Korra C2 Active on Windows 11.');
+            setInterval(() => runScheduler(sock, targetGroupId), 2 * 3600000);
         }
     });
 
@@ -68,47 +136,250 @@ async function startBot() {
         const msg = messages[0];
         if (!msg.message || msg.key.fromMe) return;
 
-        const textBody = msg.message.conversation || msg.message.extendedTextMessage?.text || "";
-        const caption = msg.message.imageMessage?.caption || "";
+        try {
+            const remoteJid = msg.key.remoteJid;
+            const textBody = msg.message.conversation || msg.message.extendedTextMessage?.text || "";
+            const caption = msg.message.imageMessage?.caption || "";
 
-        // --- MODULE 1: POKEMON AUTO-CATCHER (GHOST MODE) ---
-        if (caption.includes("A Wild Pokemon Appeared!")) {
-            const startTime = Date.now();
-            console.log("\n🚨 Wild Pokemon detected! Hashing...");
-
-            const buffer = await downloadMediaMessage(msg, 'buffer', {});
-            const hash = await getDHash(buffer);
-
-            if (!hash) return;
-
-            const pokemonName = pokemonHashes[hash];
-
-            if (pokemonName) {
-                // Ghost Mode: Simulate "Typing..." state
-                await sock.sendPresenceUpdate('composing', msg.key.remoteJid);
-                
-                // Wait 0.5s - 1.1s to look human and avoid ban risk
-                await new Promise(r => setTimeout(r, Math.random() * 600 + 500)); 
-                
-                // Fire the catch command
-                await sock.sendMessage(msg.key.remoteJid, { text: `#c ${pokemonName}` }, { quoted: msg });
-                console.log(`🔥 [SNIPED] Caught ${pokemonName} in ${Date.now() - startTime}ms!`);
-            } else {
-                console.log(`❓ Unknown Hash: "${hash}" - Waiting to auto-learn...`);
-                // Store the hash so we can learn it if someone else catches it
-                sock.lastUnknownHash = hash;
+            // Auto-lock group ID and save to state
+            if (!targetGroupId && remoteJid && remoteJid.endsWith('@g.us')) {
+                targetGroupId = remoteJid;
+                state.targetGroupId = targetGroupId;
+                saveState();
+                console.log(`🎯 Target group locked: ${targetGroupId}`);
             }
-        }
 
-        // --- MODULE 2: AUTO-SEEDER ---
-        if (textBody.startsWith("#c ") && sock.lastUnknownHash) {
-            const guessedName = textBody.replace("#c ", "").trim();
-            pokemonHashes[sock.lastUnknownHash] = guessedName;
-            saveHashes();
-            console.log(`💡 AUTO-LEARNED: Hash ${sock.lastUnknownHash} = "${guessedName}"!`);
-            sock.lastUnknownHash = null; // Reset it after learning
+            const isPaused = state.pausedUntil && Date.now() < state.pausedUntil;
+
+            // ============================================================
+            //  MODULE 1: POKEMON & CARDS
+            // ============================================================
+            if (!isPaused) {
+                // Wild Pokemon
+                if (caption.includes("A Wild Pokemon Appeared!")) {
+                    console.log("\n🚨 Wild Pokemon detected! Hashing...");
+                    const buffer = await downloadMediaMessage(msg, 'buffer', {});
+                    const hash = await getDHash(buffer);
+                    
+                    if (hash) {
+                        const pokemonName = pokemonHashes[hash];
+                        if (pokemonName) {
+                            try { await sock.sendPresenceUpdate('composing', remoteJid); } catch (e) {}
+                            await new Promise(r => setTimeout(r, Math.random() * 600 + 500));
+                            await sock.sendMessage(remoteJid, { text: `#c ${pokemonName}` }, { quoted: msg });
+                            console.log(`🔥 [SNIPED] Caught ${pokemonName}!`);
+                        } else {
+                            console.log(`❓ Unknown Hash: "${hash}" - Waiting to auto-learn...`);
+                            sock.lastUnknownHash = hash;
+                        }
+                    }
+                }
+
+                // Auto-Seeder
+                if (textBody.startsWith("#c ") && sock.lastUnknownHash) {
+                    pokemonHashes[sock.lastUnknownHash] = textBody.replace("#c ", "").trim();
+                    saveHashes();
+                    console.log(`💡 AUTO-LEARNED: ${sock.lastUnknownHash} = "${pokemonHashes[sock.lastUnknownHash]}"`);
+                    sock.lastUnknownHash = null;
+                }
+
+                // Anime Cards
+                const cardContext = textBody || caption;
+                if (cardContext.includes("A Collectable Card Appeared!")) {
+                    console.log("\n🃏 Collectable Card detected! Parsing info...");
+                    const tierMatch = cardContext.match(/Tier:\s*(\d+)/i);
+                    const priceMatch = cardContext.match(/Price:\s*([\d,]+)/i);
+                    const idMatch = cardContext.match(/Card ID:\s*(\d+)/i);
+                    const descMatch = cardContext.match(/Description:\s*(.*)/i);
+
+                    if (idMatch && tierMatch && priceMatch) {
+                        const tier = parseInt(tierMatch[1]);
+                        const price = parseInt(priceMatch[1].replace(/,/g, ''));
+                        const cardId = idMatch[1];
+                        const desc = descMatch ? descMatch[1].toLowerCase() : "";
+
+                        const isVipAnime = VIP_ANIME.some(a => desc.includes(a));
+                        const isHighTier = tier >= 4; 
+
+                        console.log(`🃏 Card Info -> Tier: ${tier} | Price: ${price} | ID: ${cardId}`);
+
+                        if (state.cardMode === 'auto') {
+                            if (isHighTier || isVipAnime) {
+                                await new Promise(r => setTimeout(r, Math.random() * 400 + 400));
+                                await sendCommand(sock, `#collect ${cardId}`, targetGroupId);
+                                await sendDM(sock, remoteJid, `✅ [AUTO-SWIPE] Sniped Tier ${tier} (ID: ${cardId})`);
+                            } else {
+                                console.log(`⏩ Ignored low tier card (Tier ${tier}).`);
+                            }
+                        } else if (state.cardMode === 'manual') {
+                            if (isHighTier || isVipAnime) {
+                                await sendDM(sock, remoteJid, `🚨 HIGH VALUE CARD DETECTED!\nTier: ${tier}\nInfo: ${desc}\nPrice: ${price}\nBuy: #collect ${cardId}`);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ============================================================
+            //  MODULE 2: C2 DM COMMANDS (LID & PHONE FIXED)
+            // ============================================================
+            const isDM = remoteJid && !remoteJid.endsWith('@g.us') && !remoteJid.endsWith('@broadcast');
+
+            if (isDM && textBody.startsWith('#')) {
+                const parts = textBody.trim().split(/\s+/);
+                const cmd = parts[0]?.toLowerCase();
+
+                if (cmd === '#give' || cmd === '#claim') {
+                    const amount = parseInt(parts[1]) || DEFAULT_GIVE_AMOUNT;
+                    if (!targetGroupId) return await sendDM(sock, remoteJid, '❌ No group detected yet.');
+                    
+                    await sock.sendMessage(targetGroupId, { 
+                        text: `#give @${MAIN_PHONE} ${amount}`, 
+                        mentions: [TARGET_USER] 
+                    });
+                    await sendDM(sock, remoteJid, `✅ Sent #give to group (Tagged @${MAIN_PHONE} for ${amount}).`);
+                }
+                
+                else if (['#stats', '#exp', '#profile'].includes(cmd)) {
+                    if (!targetGroupId) return await sendDM(sock, remoteJid, '❌ No group detected.');
+                    await sendCommand(sock, cmd, targetGroupId);
+                    state.profileRequest = { userJid: remoteJid, timestamp: Date.now(), pending: true };
+                    saveState();
+                    await sendDM(sock, remoteJid, `✅ Requested ${cmd} from the group.`);
+                }
+                
+                else if (cmd === '#say') {
+                    if (!targetGroupId) return await sendDM(sock, remoteJid, '❌ No group detected.');
+                    
+                    let delay = 0;
+                    let sayText = textBody.substring(textBody.toLowerCase().indexOf('#say') + 4).trim();
+                    
+                    if (parts[1] && !isNaN(parts[1])) {
+                        delay = parseInt(parts[1]);
+                        sayText = sayText.substring(sayText.indexOf(parts[1]) + parts[1].length).trim();
+                    }
+                    
+                    const mentionMatches = sayText.match(/@(\d+)/g) || [];
+                    const mentions = mentionMatches.map(m => m.replace('@', '') + '@s.whatsapp.net');
+                    
+                    if (delay > 0) {
+                        await sendDM(sock, remoteJid, `⏱️ Queued: Simulating "Typing..." for ${delay}s...`);
+                        try { await sock.sendPresenceUpdate('composing', targetGroupId); } catch (e) {}
+                        await new Promise(r => setTimeout(r, delay * 1000));
+                        try { await sock.sendPresenceUpdate('paused', targetGroupId); } catch (e) {}
+                    }
+                    
+                    await sock.sendMessage(targetGroupId, { text: sayText, mentions: mentions });
+                    await sendDM(sock, remoteJid, `🗣️ Ghost message dropped.`);
+                }
+
+                else if (cmd === '#troll') {
+                    if (!targetGroupId) return await sendDM(sock, remoteJid, '❌ No group detected.');
+                    const trollType = parts[1]?.toLowerCase();
+                    
+                    if (trollType === 'card') {
+                        const fakeCard = `⚡ A Collectable Card Appeared! ⚡\n\n🍃 Details 🍃\n\n🏷️ Name: Satoru Gojo\n📄 Description: Satoru Gojo from Jujutsu Kaisen\n⭐ Tier: 6\n💎 Price: 10,500\n🆔 Card ID: 99999\n\n[Use #collect <id> to get this card for yourself]`;
+                        await sendCommand(sock, fakeCard, targetGroupId);
+                        await sendDM(sock, remoteJid, `🃏 Dropped fake Gojo card in the group 💀`);
+                    } else if (trollType === 'pokemon') {
+                        const fakePoke = `A Wild Pokemon Appeared!\n\nGuess the Pokemon and type #c <pokemon_name> to catch it!`;
+                        await sendCommand(sock, fakePoke, targetGroupId);
+                        await sendDM(sock, remoteJid, `🐲 Dropped fake Pokemon spawn in the group 💀`);
+                    } else {
+                        await sendDM(sock, remoteJid, `❌ Use: #troll card OR #troll pokemon`);
+                    }
+                }
+
+                else if (cmd === '#pause') {
+                    const mins = parseInt(parts[1]);
+                    if (mins) {
+                        state.pausedUntil = Date.now() + (mins * 60000);
+                        await sendDM(sock, remoteJid, `⏸️ Sleeping for ${mins} minutes.`);
+                    } else {
+                        state.pausedUntil = Infinity;
+                        await sendDM(sock, remoteJid, `⏸️ Paused indefinitely. Send #resume to wake me up.`);
+                    }
+                    saveState();
+                }
+                
+                else if (cmd === '#resume') {
+                    state.pausedUntil = 0;
+                    saveState();
+                    await sendDM(sock, remoteJid, `▶️ Bot is BACK ONLINE.`);
+                }
+                
+                else if (cmd === '#cardmode') {
+                    const mode = parts[1]?.toLowerCase();
+                    if (['auto', 'manual', 'off'].includes(mode)) {
+                        state.cardMode = mode; saveState();
+                        await sendDM(sock, remoteJid, `⚙️ Card Mode set to [${mode.toUpperCase()}]`);
+                    } else {
+                        await sendDM(sock, remoteJid, `❌ Invalid mode. Use: #cardmode auto | #cardmode manual | #cardmode off`);
+                    }
+                }
+                
+                else if (cmd === '#collect' && parts[1]) {
+                    if (!targetGroupId) return await sendDM(sock, remoteJid, '❌ No group detected.');
+                    await sendCommand(sock, `#collect ${parts[1]}`, targetGroupId);
+                    await sendDM(sock, remoteJid, `📤 Sniping Card ID ${parts[1]}`);
+                }
+
+                else if (cmd === '#status') {
+                    const now = Date.now();
+                    const pauseStatus = state.pausedUntil ? (state.pausedUntil === Infinity ? "Indefinitely" : `${Math.max(0, Math.round((state.pausedUntil - now)/60000))} mins left`) : "Active";
+                    const nextD = state.nextDaily ? `${Math.max(0, ((state.nextDaily - now)/3600000)).toFixed(1)}h` : "Ready";
+                    const nextW = state.nextWeekly ? `${Math.max(0, ((state.nextWeekly - now)/86400000)).toFixed(1)}d` : "Ready";
+                    
+                    await sendDM(sock, remoteJid, `📊 *KORRA SYSTEM STATUS*\n\n🃏 Card Mode: ${state.cardMode.toUpperCase()}\n⏸️ Pause Status: ${pauseStatus}\n\n⏰ Next Daily: ${nextD}\n⏰ Next Weekly: ${nextW}`);
+                }
+
+                else if (cmd === '#ping') {
+                    await sendDM(sock, remoteJid, `🏓 Pong! Korra is online and listening on the server.`);
+                }
+
+                else if (cmd === '#help' || cmd === '#hemp') {
+                    const menu = `🤖 *KORRA C2 SYSTEM* 🤖
+    
+🎮 *Sniping*
+• #cardmode [auto/manual/off] - Set card behavior
+• #collect [id] - Remote buy
+
+💰 *Economy*
+• #give [amount] - Send shards to main
+• #stats / #exp / #profile - Forward profile
+
+⚙️ *System*
+• #pause [mins] - Sleep bot
+• #resume - Wake bot
+• #status - View active modes/timers
+• #say [seconds] [msg] - Ghost message with typing simulation
+• #troll [card/pokemon] - Fake a drop 💀
+• #ping - Check uptime
+• #help - Show this menu`;
+                    await sendDM(sock, remoteJid, menu);
+                }
+            }
+
+            // ============================================================
+            //  MODULE 3: FORWARD PROFILE REPLY
+            // ============================================================
+            if (state.profileRequest?.pending && remoteJid === targetGroupId) {
+                const replyText = textBody || caption;
+                if (replyText && (replyText.includes('Level') || replyText.includes('EXP') || replyText.includes('Shards') || replyText.includes('Rank'))) {
+                    await sendDM(sock, state.profileRequest.userJid, `📊 Reply:\n${replyText}`);
+                    state.profileRequest.pending = false; saveState();
+                } else if (Date.now() - state.profileRequest.timestamp > 15000) {
+                    state.profileRequest.pending = false; saveState();
+                }
+            }
+
+        } catch (err) {
+            console.error('❌ Error:', err.message);
         }
     });
+
+    process.on('uncaughtException', () => {});
+    process.on('unhandledRejection', () => {});
 }
 
-export { startBot };
+startBot();
