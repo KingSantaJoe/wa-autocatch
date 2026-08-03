@@ -72,7 +72,7 @@ async function getDHash(imageBuffer) {
 // ============================================================
 
 let targetGroupId = state.targetGroupId || null;
-let sockInstance = null;  // Keep a reference to the socket
+let sockInstance = null;
 
 async function sendCommand(sock, cmd, remoteJid) {
     if (!remoteJid) return;
@@ -105,7 +105,7 @@ async function runScheduler(sock, remoteJid) {
 }
 
 // ============================================================
-//  MAIN BOT (KORRA) – with PAIRING CODE
+//  MAIN BOT (KORRA) – with PAIRING CODE (FIXED)
 // ============================================================
 
 export async function startBot() {
@@ -113,27 +113,39 @@ export async function startBot() {
 
     const sock = makeWASocket({
         auth: authState,
-        // We won't use printQRInTerminal – we'll use pairing code
-        printQRInTerminal: false,   // Set to false to avoid QR noise
+        printQRInTerminal: false,
         browser: ["Korra C2", "Chrome", "1.0.0"],
         keepAliveIntervalMs: 30000,
         connectTimeoutMs: 20000,
         defaultQueryTimeoutMs: undefined,
-        // Adding a version might help with stability
-        // version: [2, 3000, 1043857760],
     });
 
-    sockInstance = sock;  // Store for later use if needed
+    sockInstance = sock;
     sock.ev.on('creds.update', saveCreds);
 
-    // ---- PAIRING CODE ----
-    // Request a pairing code as soon as the connection is established
+    // ============================================================
+    //  CONNECTION HANDLER (with pairing code during 'connecting')
+    // ============================================================
     sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
 
-        // If we have a QR code, we ignore it because we use pairing
         if (qr) {
-            console.log('📲 QR code received, but we are using pairing code. Ignoring.');
+            console.log('📲 QR received (ignoring – using pairing code)');
+        }
+
+        // ⭐ REQUEST PAIRING CODE DURING 'connecting' (NOT 'open')
+        if (connection === 'connecting') {
+            // Only request if not already registered
+            if (!sock.authState.creds.registered) {
+                try {
+                    const code = await sock.requestPairingCode(BOT_PHONE);
+                    console.log(`📱 YOUR PAIRING CODE: ${code}`);
+                    console.log('👉 Open WhatsApp → Linked Devices → Link a Device → Link with phone number');
+                    console.log(`👉 Enter this code: ${code}`);
+                } catch (err) {
+                    console.error('❌ Failed to get pairing code:', err.message);
+                }
+            }
         }
 
         if (connection === 'close') {
@@ -145,15 +157,7 @@ export async function startBot() {
                 console.log('❌ Session conflict or logged out. Please restart manually after clearing other sessions.');
             }
         } else if (connection === 'open') {
-            console.log('⚡ Korra C2 Active on Windows 11.');
-            // Now that we are open, request a pairing code
-            try {
-                const code = await sock.requestPairingCode(BOT_PHONE);
-                console.log(`📱 Your pairing code is: ${code}`);
-                console.log('👉 Open WhatsApp → Linked Devices → Link with phone number → enter this code.');
-            } catch (err) {
-                console.error('❌ Failed to get pairing code:', err.message);
-            }
+            console.log('⚡ Korra C2 Active!');
             // Start the scheduler
             setInterval(() => runScheduler(sock, targetGroupId), 2 * 3600000);
         }
@@ -168,8 +172,6 @@ export async function startBot() {
             const remoteJid = msg.key.remoteJid;
             const senderJid = msg.key.participant || remoteJid;
             const isFromMe = msg.key.fromMe;
-
-            // console.log(`📩 Incoming from: ${remoteJid} (sender: ${senderJid})`);
 
             const textBody = msg.message.conversation || msg.message.extendedTextMessage?.text || "";
             const caption = msg.message.imageMessage?.caption || "";
@@ -412,7 +414,6 @@ export async function startBot() {
     });
 
     // ---- GLOBAL ERROR HANDLING ----
-    // We handle uncaught exceptions here to prevent the process from dying
     process.on('uncaughtException', (err) => {
         console.error('💥 Uncaught Exception:', err.message);
     });
