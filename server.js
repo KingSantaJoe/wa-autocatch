@@ -1,17 +1,21 @@
-import express from 'express';
-import { startBot } from './index.js';
-
-const app = express();
-const PORT = process.env.PORT || 3000;
-
-// Health check endpoint - Render pings this to keep your bot alive
-app.get('/health', (req, res) => {
-    res.send('Bot is running!');
-});
-
-// Start the Express server
-app.listen(PORT, () => {
-    console.log(`✅ Web server running on port ${PORT}`);
-    // Start your WhatsApp bot
-    startBot();
-});
+{
+  "name": "wa-autocatch",
+  "version": "1.0.0",
+  "description": "",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "express": "^5.2.1",
+    "qrcode-terminal": "^0.12.0",
+    "sharp": "^0.35.3"
+  }
+}

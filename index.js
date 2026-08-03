@@ -4,17 +4,16 @@ import {
     downloadMediaMessage, 
     DisconnectReason 
 } from '@whiskeysockets/baileys';
-import qrcode from 'qrcode-terminal';
-import sharp from 'sharp';
 import fs from 'fs';
+import sharp from 'sharp';
 
 // ============================================================
 //  CONFIGURATION
 // ============================================================
 
-const MAIN_PHONE = '2349162089285'; 
-const TARGET_USER = `${MAIN_PHONE}@s.whatsapp.net`;  
-
+const MAIN_PHONE = '2349162089285';            // Your main phone number (without '+')
+const BOT_PHONE = '2349011730200';             // The bot's phone number (without '+')
+const TARGET_USER = `${MAIN_PHONE}@s.whatsapp.net`;
 const DEFAULT_GIVE_AMOUNT = 1000;
 const VIP_ANIME = [
     "naruto", "one piece", "bleach", "jujutsu kaisen", 
@@ -73,6 +72,7 @@ async function getDHash(imageBuffer) {
 // ============================================================
 
 let targetGroupId = state.targetGroupId || null;
+let sockInstance = null;  // Keep a reference to the socket
 
 async function sendCommand(sock, cmd, remoteJid) {
     if (!remoteJid) return;
@@ -105,7 +105,7 @@ async function runScheduler(sock, remoteJid) {
 }
 
 // ============================================================
-//  MAIN BOT (KORRA)
+//  MAIN BOT (KORRA) – with PAIRING CODE
 // ============================================================
 
 export async function startBot() {
@@ -113,31 +113,64 @@ export async function startBot() {
 
     const sock = makeWASocket({
         auth: authState,
-        printQRInTerminal: true,
-        browser: ["WindowsSniper", "Chrome", "11.0.0"]
+        // We won't use printQRInTerminal – we'll use pairing code
+        printQRInTerminal: false,   // Set to false to avoid QR noise
+        browser: ["Korra C2", "Chrome", "1.0.0"],
+        keepAliveIntervalMs: 30000,
+        connectTimeoutMs: 20000,
+        defaultQueryTimeoutMs: undefined,
+        // Adding a version might help with stability
+        // version: [2, 3000, 1043857760],
     });
 
+    sockInstance = sock;  // Store for later use if needed
     sock.ev.on('creds.update', saveCreds);
 
-    sock.ev.on('connection.update', (update) => {
+    // ---- PAIRING CODE ----
+    // Request a pairing code as soon as the connection is established
+    sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
-        if (qr) qrcode.generate(qr, { small: true });
+
+        // If we have a QR code, we ignore it because we use pairing
+        if (qr) {
+            console.log('📲 QR code received, but we are using pairing code. Ignoring.');
+        }
 
         if (connection === 'close') {
             const statusCode = lastDisconnect?.error?.output?.statusCode;
-            if (statusCode !== DisconnectReason.loggedOut && statusCode !== 428) setTimeout(startBot, 5000);
+            if (statusCode !== DisconnectReason.loggedOut && statusCode !== 428) {
+                console.log('🔁 Reconnecting in 5 seconds...');
+                setTimeout(startBot, 5000);
+            } else {
+                console.log('❌ Session conflict or logged out. Please restart manually after clearing other sessions.');
+            }
         } else if (connection === 'open') {
             console.log('⚡ Korra C2 Active on Windows 11.');
+            // Now that we are open, request a pairing code
+            try {
+                const code = await sock.requestPairingCode(BOT_PHONE);
+                console.log(`📱 Your pairing code is: ${code}`);
+                console.log('👉 Open WhatsApp → Linked Devices → Link with phone number → enter this code.');
+            } catch (err) {
+                console.error('❌ Failed to get pairing code:', err.message);
+            }
+            // Start the scheduler
             setInterval(() => runScheduler(sock, targetGroupId), 2 * 3600000);
         }
     });
 
+    // ---- MESSAGE HANDLING ----
     sock.ev.on('messages.upsert', async ({ messages }) => {
         const msg = messages[0];
-        if (!msg.message || msg.key.fromMe) return;
+        if (!msg.message) return;
 
         try {
             const remoteJid = msg.key.remoteJid;
+            const senderJid = msg.key.participant || remoteJid;
+            const isFromMe = msg.key.fromMe;
+
+            // console.log(`📩 Incoming from: ${remoteJid} (sender: ${senderJid})`);
+
             const textBody = msg.message.conversation || msg.message.extendedTextMessage?.text || "";
             const caption = msg.message.imageMessage?.caption || "";
 
@@ -221,7 +254,7 @@ export async function startBot() {
             }
 
             // ============================================================
-            //  MODULE 2: C2 DM COMMANDS (LID & PHONE FIXED)
+            //  MODULE 2: DM COMMANDS (from your main phone)
             // ============================================================
             const isDM = remoteJid && !remoteJid.endsWith('@g.us') && !remoteJid.endsWith('@broadcast');
 
@@ -378,8 +411,14 @@ export async function startBot() {
         }
     });
 
-    process.on('uncaughtException', () => {});
-    process.on('unhandledRejection', () => {});
-}
+    // ---- GLOBAL ERROR HANDLING ----
+    // We handle uncaught exceptions here to prevent the process from dying
+    process.on('uncaughtException', (err) => {
+        console.error('💥 Uncaught Exception:', err.message);
+    });
+    process.on('unhandledRejection', (reason) => {
+        console.error('💥 Unhandled Rejection:', reason);
+    });
 
-startBot();
+    return sock;
+}
